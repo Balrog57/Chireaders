@@ -15,7 +15,7 @@ import {
     View
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated from 'react-native-reanimated';
+import Animated, { useAnimatedScrollHandler, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import ReaderFooter from '../components/ReaderFooter';
 import ReaderHeader from '../components/ReaderHeader';
@@ -73,6 +73,7 @@ const ReaderScreen = () => {
 
     // Position de lecture: dernier paragraphe visible, mémorisé par roman
     const posKey = `readerPos:${novelUrl || initialUrl}`;
+    const progress = useSharedValue(0);
     const pendingIndex = useRef(null);
     const saveTimer = useRef(null);
     const currentUrlRef = useRef(currentUrl);
@@ -138,6 +139,8 @@ const ReaderScreen = () => {
     };
 
     const loadChapter = async (url) => {
+        clearTimeout(saveTimer.current);
+        progress.value = 0;
         setLoading(true);
         setShowChapterList(false); // Close modal if open
         try {
@@ -170,6 +173,22 @@ const ReaderScreen = () => {
         console.log('Toggling header visibility:', !headerVisible);
         setHeaderVisible(!headerVisible);
     };
+
+    const handleScroll = useAnimatedScrollHandler(event => {
+        const range = event.contentSize.height - event.layoutMeasurement.height;
+        progress.value = range <= 0 ? 1 : Math.max(0, Math.min(1, event.contentOffset.y / range));
+    });
+    const progressStyle = useAnimatedStyle(() => ({ width: progress.value * 100 + '%' }));
+
+    const swipe = Gesture.Pan()
+        .activeOffsetX([-22, 22])
+        .failOffsetY([-16, 16])
+        .maxPointers(1)
+        .onEnd(({ translationX, translationY }) => {
+            if (Math.abs(translationX) < Math.max(64, 2 * Math.abs(translationY))) return;
+            navigateChapter(translationX < 0 ? chapter?.nextUrl : chapter?.prevUrl);
+        })
+        .runOnJS(true);
 
     const tapGesture = Gesture.Tap()
         .onEnd(() => {
@@ -278,7 +297,7 @@ const ReaderScreen = () => {
                 theme={currentTheme}
             />
 
-            <GestureDetector gesture={tapGesture}>
+            <GestureDetector gesture={Gesture.Race(swipe, tapGesture)}>
                 <Animated.FlatList
                     ref={flatListRef}
                     data={chapter.content}
@@ -294,6 +313,8 @@ const ReaderScreen = () => {
                         }
                     ]}
                     style={{ flex: 1 }}
+                    onScroll={handleScroll}
+                    scrollEventThrottle={16}
                     onViewableItemsChanged={onViewableItemsChanged}
                     onContentSizeChange={restorePosition}
                     onScrollToIndexFailed={({ index, averageItemLength }) => {
@@ -315,6 +336,19 @@ const ReaderScreen = () => {
                 theme={currentTheme}
                 onChapters={() => setShowChapterList(true)}
             />
+
+            <View
+                pointerEvents="none"
+                accessibilityRole="progressbar"
+                accessibilityLabel="Progression du chapitre"
+                style={{
+                    position: 'absolute', left: 0, right: 0, height: 4, zIndex: 12, elevation: 5,
+                    bottom: insets.bottom + (headerVisible ? 60 : 0),
+                    backgroundColor: currentTheme.text + '24',
+                }}
+            >
+                <Animated.View style={[{ height: 4, backgroundColor: theme === 'dark' ? '#ff80ab' : '#c2185b' }, progressStyle]} />
+            </View>
 
             {/* Chapter List Modal */}
             <Modal

@@ -23,101 +23,86 @@ const parseFavorites = (json) => {
 if (Constants.appOwnership !== 'expo') {
     Notifications.setNotificationHandler({
         handleNotification: async () => ({
-            shouldShowAlert: true,
+            shouldShowBanner: true,
+            shouldShowList: true,
             shouldPlaySound: true,
             shouldSetBadge: true,
         }),
     });
 }
 
-TaskManager.defineTask(TASK_NAME, async () => {
+// Garder le suivi de fond séparé des favoris modifiés par l'interface.
+async function scanFavorite(fav) {
+    const details = await ChiReadsScraper.getNovelDetails(fav.url);
+    const chapters = details?.chapters;
+    const latest = chapters?.[chapters.length - 1];
+    if (!latest?.url) return false;
+
+    const key = 'chapterCheck:' + fav.url;
+    const stored = JSON.parse(await AsyncStorage.getItem(key) || 'null');
+    const current = parseFavorites(await AsyncStorage.getItem('favorites'))
+        .find(item => item.url === fav.url);
+    if (!current || current.notificationsEnabled === false ||
+        current.dateAdded !== fav.dateAdded ||
+        current.latestKnownChapterUrl !== fav.latestKnownChapterUrl) return false;
+
+    const baseline = current.latestKnownChapterUrl || null;
+    const sameFavorite = stored && stored.dateAdded === current.dateAdded && stored.baseline === baseline;
+    const previous = sameFavorite ? stored.url : baseline;
+    if (previous === latest.url) return false;
+
+    // Un premier relevé ou un chapitre retiré du site ne prouve pas une publication.
+    const isNew = !!previous && chapters.some(chapter => chapter.url === previous);
+    if (isNew) {
+        await Notifications.scheduleNotificationAsync({
+            content: {
+                title: 'Nouveau chapitre : ' + current.title,
+                body: 'Le chapitre "' + latest.title + '" est disponible !',
+                data: { url: current.url, title: current.title },
+            },
+            trigger: null,
+        });
+    }
+    await AsyncStorage.setItem(key, JSON.stringify({
+        dateAdded: current.dateAdded, baseline, url: latest.url,
+    }));
+    return isNew;
+}
+
+async function checkChapters() {
+    const result = BackgroundFetch.BackgroundFetchResult;
     try {
-        // 1. Load data
-        const favsJson = await AsyncStorage.getItem('favorites');
-        if (!favsJson) return BackgroundFetch.BackgroundFetchResult.NoData;
-
-        const favorites = parseFavorites(favsJson);
-        const favoritesToScan = favorites.filter(f => f.notificationsEnabled !== false); // Default to true if undefined
-
-        if (favoritesToScan.length === 0) {
-            return BackgroundFetch.BackgroundFetchResult.NoData;
+        const favorites = parseFavorites(await AsyncStorage.getItem('favorites'));
+        const pending = new Map();
+        for (const fav of favorites) {
+            if (fav?.url && fav.notificationsEnabled !== false) pending.set(fav.url, fav);
         }
-
-        // Use a Map to store updates to avoid race conditions
-        // Key: Novel URL, Value: New Chapter URL
-        const updates = new Map();
-
-        // 2. Scan each favorite
-        // Parallel network scans keep the task within mobile background execution limits.
-        await Promise.all(favoritesToScan.map(async (fav) => {
-            try {
-                // Get latest details (lightweight scrape if possible, but getNovelDetails scans chapters)
-                const details = await ChiReadsScraper.getNovelDetails(fav.url);
-
-                if (details && details.chapters && details.chapters.length > 0) {
-                    // Sort chapters by number descending to get the latest
-                    // The scraper already returns chapters. getNovelDetails sorts by number ASC.
-                    // So last element is the latest.
-                    const latestChapter = details.chapters[details.chapters.length - 1];
-
-                    if (latestChapter) {
-                        // Compare with stored latest
-                        if (fav.latestKnownChapterUrl !== latestChapter.url) {
-                            // NEW CHAPTER FOUND!
-
-                            // Send Notification
-                            await Notifications.scheduleNotificationAsync({
-                                content: {
-                                    title: `Nouveau chapitre : ${fav.title}`,
-                                    body: `Le chapitre "${latestChapter.title}" est disponible !`,
-                                    data: { url: fav.url, title: fav.title }, // Navigate to detail on tap
-                                },
-                                trigger: null, // Send immediately
-                            });
-
-                            // Store update for later merge
-                            updates.set(fav.url, latestChapter.url);
-                        }
-                    }
+        if (!pending.size || !(await Notifications.getPermissionsAsync()).granted) return result.NoData;
+        let sent = false;
+        const queue = [...pending.values()];
+        // Limiter les téléchargements simultanés sur les grandes bibliothèques.
+        const worker = async () => {
+            while (queue.length) {
+                const fav = queue.shift();
+                try {
+                    if (await scanFavorite(fav)) sent = true;
+                } catch (error) {
+                    console.error('[BackgroundFetch] Error checking', fav.title, error);
                 }
-            } catch (err) {
-                console.error(`[BackgroundFetch] Error checking ${fav.title}:`, err);
             }
-        }));
-
-        // 3. Save updates if any
-        if (updates.size > 0) {
-            // CRITICAL SECURITY FIX: Race Condition Prevention
-            // Re-read storage strictly before saving to minimize the "Check-Then-Act" window.
-            // This prevents overwriting user actions (like deleting a favorite) that happened
-            // while the background task was running.
-            const freshFavsJson = await AsyncStorage.getItem('favorites');
-            const freshFavorites = parseFavorites(freshFavsJson);
-
-            let hasChanges = false;
-            const mergedFavorites = freshFavorites.map(freshFav => {
-                if (updates.has(freshFav.url)) {
-                    const newChapterUrl = updates.get(freshFav.url);
-                    // Only update if the chapter is actually newer/different
-                    if (freshFav.latestKnownChapterUrl !== newChapterUrl) {
-                        hasChanges = true;
-                        return { ...freshFav, latestKnownChapterUrl: newChapterUrl };
-                    }
-                }
-                return freshFav;
-            });
-
-            if (hasChanges) {
-                await AsyncStorage.setItem('favorites', JSON.stringify(mergedFavorites));
-                return BackgroundFetch.BackgroundFetchResult.NewData;
-            }
-        }
-
-        return BackgroundFetch.BackgroundFetchResult.NoData;
+        };
+        await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+        return sent ? result.NewData : result.NoData;
     } catch (error) {
         console.error('[BackgroundFetch] Task failed:', error);
-        return BackgroundFetch.BackgroundFetchResult.Failed;
+        return result.Failed;
     }
+}
+
+let activeScan;
+TaskManager.defineTask(TASK_NAME, () => {
+    if (!activeScan) activeScan = checkChapters().finally(() => { activeScan = null; });
+    return activeScan;
 });
 
 /**
@@ -128,8 +113,7 @@ export async function registerBackgroundFetchAsync() {
         const isRegistered = await TaskManager.isTaskRegisteredAsync(TASK_NAME);
         if (!isRegistered) {
             await BackgroundFetch.registerTaskAsync(TASK_NAME, {
-                minimumInterval: 60 * 60, // 15 minutes (minimum allowed by iOS is usually 15-20 min, Android varies)
-                // Let's set 1 hour (60 * 60 seconds) to be safe and battery friendly
+                minimumInterval: 3600, // Une heure, selon la planification Android
                 stopOnTerminate: false, // Android only
                 startOnBoot: true, // Android only
             });

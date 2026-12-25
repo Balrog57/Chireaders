@@ -67,16 +67,16 @@ const FavoritesScreen = ({ navigation }) => {
                         <TouchableOpacity
                             onPress={() => toggleFavoriteNotification(item.url)}
                             style={[styles.deleteButton, { marginRight: 5 }]}
-                            accessibilityLabel={item.notificationsEnabled ? "Désactiver les notifications" : "Activer les notifications"}
+                            accessibilityLabel={item.notificationsEnabled !== false ? "Désactiver les notifications" : "Activer les notifications"}
                             accessibilityRole="button"
                             accessibilityHint="Active ou désactive les notifications pour cette série"
-                            accessibilityState={{ checked: item.notificationsEnabled }}
+                            accessibilityState={{ checked: item.notificationsEnabled !== false }}
                             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                         >
                             <Ionicons
-                                name={item.notificationsEnabled ? "notifications" : "notifications-off-outline"}
+                                name={item.notificationsEnabled !== false ? "notifications" : "notifications-off-outline"}
                                 size={22}
-                                color={item.notificationsEnabled ? theme.tint : theme.text}
+                                color={item.notificationsEnabled !== false ? theme.tint : theme.text}
                             />
                         </TouchableOpacity>
                         <TouchableOpacity

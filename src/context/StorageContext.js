@@ -234,7 +234,7 @@ export const StorageProvider = ({ children }) => {
     const toggleFavoriteNotification = useCallback(async (url) => {
         const newFavorites = favorites.map(f => {
             if (f.url === url) {
-                return { ...f, notificationsEnabled: !f.notificationsEnabled };
+                return { ...f, notificationsEnabled: f.notificationsEnabled === false };
             }
             return f;
         });

@@ -133,7 +133,7 @@ const SettingsScreen = ({ navigation }) => {
                                 await reloadData(data); // We need to implement reloadData in Context
                                 Alert.alert("Succès", "Données restaurées avec succès !");
                             } else {
-                                Alert.alert("Erreur", "Aucun fichier de sauvegarde trouvé dans ce dossier.");
+                                Alert.alert("Erreur", "Sauvegarde introuvable, illisible ou incomplète. Les données actuelles sont conservées.");
                             }
                         } catch (e) {
                             console.error(e);

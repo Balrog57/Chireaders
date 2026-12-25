@@ -22,6 +22,52 @@ const isValidBackupData = (value) => {
 /*
  * BackupService handles automatic backup to a user-selected folder using SAF.
  */
+// Certains fournisseurs Android réécrivent le début du fichier sans le tronquer.
+// Le remplissage doit couvrir les octets UTF-8, y compris les titres multilingues.
+function byteLength(text) {
+    let count = 0;
+    for (const char of text) {
+        const code = char.codePointAt(0);
+        count += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    }
+    return count;
+}
+
+async function writeVerified(uri, content, existing) {
+    const previous = existing ? await StorageAccessFramework.readAsStringAsync(uri) : '';
+    const padding = Math.max(0, byteLength(previous) - byteLength(content));
+    await StorageAccessFramework.writeAsStringAsync(uri, content + ' '.repeat(padding));
+    const saved = await StorageAccessFramework.readAsStringAsync(uri);
+    if (saved.trimEnd() !== content.trimEnd()) throw new Error('Écriture incomplète');
+}
+
+// Les versions précédentes pouvaient laisser une fin de fichier obsolète.
+// Accepter uniquement un premier objet complet, jamais un JSON tronqué.
+export function parseBackup(text) {
+    const input = text.trimStart();
+    if (!input.startsWith('{')) return null;
+    let depth = 0;
+    let quoted = false;
+    for (let i = 0; i < input.length; i++) {
+        const char = input[i];
+        if (quoted && char === '\\') { i++; continue; }
+        if (char === '"') quoted = !quoted;
+        if (quoted) continue;
+        if (char === '{') depth++;
+        if (char === '}') depth--;
+        if (depth === 0) {
+            try {
+                const data = JSON.parse(input.slice(0, i + 1));
+                return isValidBackupData(data) ? data : null;
+            } catch {
+                return null;
+            }
+        }
+    }
+    return null;
+}
+
+let backupQueue = Promise.resolve();
 const BackupService = {
 
     /**
@@ -71,110 +117,26 @@ const BackupService = {
      * Save data to the backup file in the configured folder.
      * @param {Object} data - The full state object to save (favorites, readChapters, settings).
      */
-    async autoBackup(data) {
-        try {
-            const folderUri = await this.getBackupFolder();
-            if (!folderUri) return; // Auto-backup not configured
-
-            const backupData = JSON.stringify(data, null, 2);
-
-            // Check if file exists to overwrite, or create new
-            // SAF doesn't have a simple "overwrite", usually we create a file. 
-            // If it exists, createUrl might throw or create a duplicate.
-            // Best approach: try to find the file first.
-
-            const files = await StorageAccessFramework.readDirectoryAsync(folderUri);
-            const backupFile = files.find(uri => isMatchingFile(uri, BACKUP_FILE_NAME));
-
-            let targetUri = backupFile;
-
-            if (targetUri) {
-                // Overwrite existing
-                await StorageAccessFramework.writeAsStringAsync(targetUri, backupData);
-                console.log("Backup updated successfully at", targetUri);
-            } else {
-                // Create new
-                targetUri = await StorageAccessFramework.createFileAsync(folderUri, BACKUP_FILE_NAME, 'application/json');
-                await StorageAccessFramework.writeAsStringAsync(targetUri, backupData);
-                console.log("Backup created successfully at", targetUri);
-            }
-
-        } catch (error) {
-            console.error("Auto-backup failed:", error);
-            // If permission lost (e.g. folder deleted), maybe clear the setting?
-            // For now, just log.
-        }
+    autoBackup(data) {
+        backupQueue = backupQueue.then(() =>
+            this.saveFile(BACKUP_FILE_NAME, JSON.stringify(data, null, 2))
+        );
+        return backupQueue;
     },
 
-    /**
-     * restoration: Read data from the backup file in the configured folder.
-     * @param {string} folderUri - Optional, can pass explicitly if just selected.
-     */
     async restoreFromBackup(folderUri = null) {
         try {
+            await backupQueue;
             const uri = folderUri || await this.getBackupFolder();
             if (!uri) return null;
-
             const files = await StorageAccessFramework.readDirectoryAsync(uri);
-            // Needs robust finding method. SAF URIs are opaque but often end with filename encoded.
-            // However, we can just look for any file? No, we should look specifically for our backup.
-            // We can iterate and check content? Too slow.
-            // Let's assume file creation resulted in a consistent name if possible, 
-            // but SAF might name it `chireaders_backup (1).json`. 
-            // We should look for the file we created. 
-            // A simple strategy: Look for a file that typically matches our name.
-            // Implementation detail: `createFileAsync` returns a URI. We *could* store that URI,
-            // but the file might be deleted and recreated.
-
-            // Let's filter by name assuming typical SAF behavior or just content type?
-            // SAF doesn't give names easily in `readDirectoryAsync` result (it's just an array of strings).
-            // We might need to keep track of the file URI too, or just Try to read the most recent one?
-            // Wait, standard SAF usage involves parsing the URIs or using `getInfoAsync`.
-
-            // Refined strategy:
-            // 1. Get all files in directory.
-            // 2. We can't easily know the name without `getInfoAsync` on each, which is slow.
-            // 3. BUT, `BACKUP_FILE_NAME` was used to create it. 
-            //    On Android, the URI might usually contain the name.
-            //    Let's try to just find a file that matches our criteria.
-
-            // Actually, for a *User Selected Folder*, we expect it to contain our backup.
-            // Let's try to find our specific file if we can.
-
-            // Workaround: We will just try to read "chireaders_backup.json" if possible? No, SAF doesn't work by path.
-            // We really have to search.
-
-            // Optimization: If we have many files, this is bad. 
-            // But usually this folder is specific or user knows.
-
-            // Let's defer to a simple check:
-            // If we stored the *File URI*, we could try that. But "Auto Backup" implies we write to the same file.
-            // If we create a file, we get a URI. We should probably store that URI too?
-            // But if the user deletes the file, the URI is dead.
-
-            for (const fileUri of files) {
-                if (isMatchingFile(fileUri, BACKUP_FILE_NAME)) {
-                    console.log("Backup file found:", fileUri);
-                    const content = await StorageAccessFramework.readAsStringAsync(fileUri);
-                    try {
-                        const parsed = JSON.parse(content);
-                        if (isValidBackupData(parsed)) {
-                            return parsed;
-                        }
-                        console.error("[Security] Invalid backup data schema");
-                    } catch (e) {
-                        console.error("Failed to parse backup content", e);
-                    }
-                    return null;
-                }
-            }
-
-            console.log("No backup file found in folder.");
-
+            const file = files.find(item => isMatchingFile(item, BACKUP_FILE_NAME));
+            if (!file) return null;
+            return parseBackup(await StorageAccessFramework.readAsStringAsync(file));
         } catch (error) {
-            console.error("Restore failed:", error);
+            console.error('Restore failed:', error);
+            return null;
         }
-        return null;
     },
 
     /**
@@ -192,11 +154,11 @@ const BackupService = {
             const existingFile = files.find(uri => isMatchingFile(uri, filename));
 
             if (existingFile) {
-                await StorageAccessFramework.writeAsStringAsync(existingFile, content);
+                await writeVerified(existingFile, content, true);
                 console.log(`File ${filename} updated successfully.`);
             } else {
                 const newFileUri = await StorageAccessFramework.createFileAsync(folderUri, filename, 'application/json');
-                await StorageAccessFramework.writeAsStringAsync(newFileUri, content);
+                await writeVerified(newFileUri, content, false);
                 console.log(`File ${filename} created successfully.`);
             }
             return true;

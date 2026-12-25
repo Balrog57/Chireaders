@@ -1,3 +1,4 @@
+import { searchBooks } from '../utils/search';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { Image } from 'expo-image';
@@ -124,14 +125,7 @@ const LibraryScreen = () => {
         const normalizedQuery = normalizeText(query);
         const queryTerms = normalizedQuery.split(' ').filter(term => term.length > 0);
 
-        const filtered = fullData.filter(item => {
-            // Use pre-computed normalized title if available, otherwise fallback
-            const normalizedTitle = item._normalizedTitle || normalizeText(item.title);
-            // Check if ALL terms are present in the title
-            return queryTerms.every(term => normalizedTitle.includes(term));
-        });
-
-        setData(filtered);
+        setData(searchBooks(fullData, queryTerms));
     }, [fullData]);
 
     useEffect(() => {

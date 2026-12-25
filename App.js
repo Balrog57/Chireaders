@@ -27,6 +27,22 @@ const Tab = createBottomTabNavigator();
 const Stack = createStackNavigator();
 export const navigationRef = createNavigationContainerRef();
 
+let lastOpenedAlert;
+function openChapterAlert(response) {
+    const request = response?.notification?.request;
+    const data = request?.content?.data;
+    if (!data?.url || !navigationRef.isReady() || request.identifier === lastOpenedAlert) return;
+    lastOpenedAlert = request.identifier;
+    navigationRef.navigate('NovelDetail', { url: data.url, title: data.title || 'Détails' });
+    Notifications.clearLastNotificationResponse();
+}
+
+function checkLaunchAlert() {
+    if (Constants.appOwnership !== 'expo') {
+        openChapterAlert(Notifications.getLastNotificationResponse());
+    }
+}
+
 function MainTabs() {
     const { theme, isDarkMode } = useTheme();
     const insets = useSafeAreaInsets();
@@ -96,7 +112,7 @@ function AppContent() {
     const { isDarkMode } = useTheme();
 
     return (
-        <NavigationContainer ref={navigationRef} theme={isDarkMode ? DarkTheme : DefaultTheme}>
+        <NavigationContainer ref={navigationRef} onReady={checkLaunchAlert} theme={isDarkMode ? DarkTheme : DefaultTheme}>
             <Stack.Navigator screenOptions={{ headerShown: false }}>
                 <Stack.Screen name="Main" component={MainTabs} />
                 <Stack.Screen name="NovelDetail" component={NovelDetailScreen} />
@@ -138,18 +154,7 @@ export default function App() {
         let subscription;
         if (Constants.appOwnership !== 'expo') {
             // Listener for notification interaction (tap)
-            subscription = Notifications.addNotificationResponseReceivedListener(response => {
-                const data = response.notification.request.content.data;
-                if (data && data.url) {
-                    console.log('Notification tapped, navigating to:', data.url);
-                    if (navigationRef.isReady()) {
-                        navigationRef.navigate('NovelDetail', {
-                            url: data.url,
-                            title: data.title || 'Détails' // Fallback title
-                        });
-                    }
-                }
-            });
+            subscription = Notifications.addNotificationResponseReceivedListener(openChapterAlert);
         }
 
         return () => {
