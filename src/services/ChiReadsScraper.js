@@ -123,10 +123,25 @@ const ChiReadsScraper = {
                 return null;
             };
 
-            // 1. En Vedette
-            $('.recommended-list').first().find('li').each((i, elem) => {
-                const book = parseBookItem(elem, '.recommended-list-txt a', '.recommended-list-txt a', '.recommended-list-img img');
-                if (book) featured.push(book);
+            // Les rubriques partagent leurs classes CSS. Utiliser le titre adjacent.
+            const sections = new Map([
+                ['En Vedette', featured],
+                ['Populaire', popular],
+                ['Nouvelle Parution', newReleases],
+                ['Recommandé', recommended],
+            ]);
+            $('div.title, .titre-section, h2, h3').each((i, elem) => {
+                const heading = $(elem).text().trim().replace(/\s+/g, ' ');
+                const books = sections.get(heading);
+                if (!books) return;
+
+                const compact = books === featured || books === popular;
+                const list = compact ? '.recommended-list' : '.news-list';
+                const title = compact ? '.recommended-list-txt a' : '.news-list-tit h5 a';
+                $(elem).next(list).find('li').each((j, item) => {
+                    const book = parseBookItem(item, title, title, list + '-img img', compact ? null : '.news-list-txt');
+                    if (book) books.push(book);
+                });
             });
 
             // 2. Dernières mises à jour
@@ -148,55 +163,6 @@ const ChiReadsScraper = {
                             date: dateLink.text().trim()
                         }
                     });
-                }
-            });
-
-            // 3. Nouvelle Parution
-            let newsListContainer = null;
-            $('.titre-section, h2, h3, div').each((i, elem) => {
-                const txt = $(elem).text().trim();
-                if (txt === 'Nouvelle Parution' || txt.includes('Nouvelle Parution')) {
-                    newsListContainer = $(elem).next('.news-list');
-                    if (newsListContainer.length === 0) {
-                        newsListContainer = $(elem).parent().find('.news-list');
-                    }
-                    if (newsListContainer.length === 0) {
-                        newsListContainer = $(elem).parent().next().find('.news-list');
-                        if (newsListContainer.length === 0) newsListContainer = $(elem).next();
-                    }
-                    return false;
-                }
-            });
-            if (!newsListContainer || newsListContainer.length === 0) newsListContainer = $('.news-list').first();
-
-            newsListContainer.find('li').each((i, elem) => {
-                const book = parseBookItem(elem, '.news-list-tit h5 a', '.news-list-tit h5 a', '.news-list-img img', '.news-list-txt');
-                if (book) newReleases.push(book);
-            });
-
-
-            // 4. Populaire
-            $('div.title, h2, h3').each((i, elem) => {
-                if ($(elem).text().trim().includes('Populaire')) {
-                    const list = $(elem).next('.recommended-list');
-                    list.find('li').each((j, item) => {
-                        const book = parseBookItem(item, '.recommended-list-txt a', '.recommended-list-txt a', '.recommended-list-img img');
-                        if (book) popular.push(book);
-                    });
-                }
-            });
-
-            // 5. Recommandé
-            $('.recommended li').each((i, elem) => {
-                const rawUrl = $(elem).find('a').first().attr('href');
-                const image = getSafeImageUrl($(elem).find('img').attr('src'));
-                let refinedTitle = $(elem).find('.recommended-txt a, .recommended-list-txt a, h3, h4').text().trim();
-                if (!refinedTitle) refinedTitle = $(elem).find('a').last().text().trim();
-
-                const safeUrl = getSafeUrl(rawUrl);
-
-                if (refinedTitle && safeUrl) {
-                    recommended.push({ title: refinedTitle, url: safeUrl, image });
                 }
             });
 
